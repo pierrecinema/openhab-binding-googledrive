@@ -19,7 +19,6 @@ import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.googledrive.internal.handler.GoogleDriveAccountHandler;
 import org.openhab.binding.googledrive.internal.handler.GoogleDriveBackupHandler;
 import org.openhab.core.auth.client.oauth2.OAuthFactory;
-import org.openhab.core.io.net.http.HttpClientFactory;
 import org.openhab.core.thing.Bridge;
 import org.openhab.core.thing.Thing;
 import org.openhab.core.thing.ThingTypeUID;
@@ -41,13 +40,10 @@ import org.osgi.service.component.annotations.Reference;
 public class GoogleDriveHandlerFactory extends BaseThingHandlerFactory {
 
     private final OAuthFactory oAuthFactory;
-    private final HttpClientFactory httpClientFactory;
 
     @Activate
-    public GoogleDriveHandlerFactory(@Reference OAuthFactory oAuthFactory,
-            @Reference HttpClientFactory httpClientFactory) {
+    public GoogleDriveHandlerFactory(@Reference OAuthFactory oAuthFactory) {
         this.oAuthFactory = oAuthFactory;
-        this.httpClientFactory = httpClientFactory;
     }
 
     @Override
@@ -60,7 +56,7 @@ public class GoogleDriveHandlerFactory extends BaseThingHandlerFactory {
         ThingTypeUID thingTypeUID = thing.getThingTypeUID();
 
         if (THING_TYPE_ACCOUNT.equals(thingTypeUID)) {
-            return new GoogleDriveAccountHandler((Bridge) thing, oAuthFactory, httpClientFactory.getCommonHttpClient());
+            return new GoogleDriveAccountHandler((Bridge) thing, oAuthFactory);
         } else if (THING_TYPE_BACKUP.equals(thingTypeUID)) {
             return new GoogleDriveBackupHandler(thing);
         }

@@ -13,28 +13,27 @@
 package org.openhab.binding.googledrive.internal.api;
 
 import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpResponse;
+import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
-import org.eclipse.jetty.client.HttpClient;
-import org.eclipse.jetty.client.api.ContentResponse;
-import org.eclipse.jetty.client.api.Request;
-import org.eclipse.jetty.client.util.ByteBufferContentProvider;
-import org.eclipse.jetty.client.util.StringContentProvider;
-import org.eclipse.jetty.http.HttpHeader;
-import org.eclipse.jetty.http.HttpMethod;
-import org.eclipse.jetty.http.HttpStatus;
 import org.openhab.binding.googledrive.internal.api.dto.About;
 import org.openhab.binding.googledrive.internal.api.dto.ApiError;
 import org.openhab.binding.googledrive.internal.api.dto.DriveFile;
@@ -69,23 +68,29 @@ public class DriveApi {
     /** Chunk size for resumable uploads, must be a multiple of 256 KiB. */
     static final int CHUNK_SIZE = 8 * 1024 * 1024;
 
-    private static final String API_URL = "https://www.googleapis.com/drive/v3";
-    private static final String UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files";
+    private static final String DEFAULT_API_URL = "https://www.googleapis.com/drive/v3";
+    private static final String DEFAULT_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files";
     private static final String JSON = "application/json; charset=UTF-8";
     private static final int TIMEOUT_SECONDS = 30;
     private static final int CHUNK_TIMEOUT_SECONDS = 300;
     private static final int MAX_CHUNK_RETRIES = 5;
+    private static final int HTTP_OK = 200;
+    private static final int HTTP_CREATED = 201;
     private static final int HTTP_RESUME_INCOMPLETE = 308;
+    private static final int HTTP_UNAUTHORIZED = 401;
+    private static final int HTTP_NOT_FOUND = 404;
 
     private final Logger logger = LoggerFactory.getLogger(DriveApi.class);
 
     private final HttpClient httpClient;
     private final Gson gson;
     private final TokenProvider tokenProvider;
+    private final String apiUrl;
+    private final String uploadUrl;
 
     @FunctionalInterface
     private interface RequestFactory {
-        Request create(String accessToken);
+        HttpRequest create(String accessToken);
     }
 
     /** State of a resumable upload session: the next offset, or the finished file. */
@@ -93,17 +98,25 @@ public class DriveApi {
     }
 
     public DriveApi(HttpClient httpClient, Gson gson, TokenProvider tokenProvider) {
+        this(httpClient, gson, tokenProvider, DEFAULT_API_URL, DEFAULT_UPLOAD_URL);
+    }
+
+    /** Constructor with other server addresses, for tests. */
+    DriveApi(HttpClient httpClient, Gson gson, TokenProvider tokenProvider, String apiUrl, String uploadUrl) {
         this.httpClient = httpClient;
         this.gson = gson;
         this.tokenProvider = tokenProvider;
+        this.apiUrl = apiUrl;
+        this.uploadUrl = uploadUrl;
     }
 
     /**
      * Reads the storage quota of the account.
      */
     public Quota getQuota() throws GoogleDriveException {
-        String body = executeOk(token -> request(HttpMethod.GET.asString(), API_URL + "/about", token).param("fields",
-                "storageQuota(limit,usage)"));
+        String body = executeOk(
+                token -> request(apiUrl + "/about", Map.of("fields", "storageQuota(limit,usage)"), token).GET()
+                        .build());
         return parseQuota(gson, body);
     }
 
@@ -111,9 +124,9 @@ public class DriveApi {
      * Returns the file or folder with the given id, or null if it does not exist (or is not visible to the binding).
      */
     public @Nullable DriveFile getFile(String id) throws GoogleDriveException {
-        ContentResponse response = execute(token -> request(HttpMethod.GET.asString(), API_URL + "/files/" + id, token)
-                .param("fields", DriveFile.FIELDS));
-        if (response.getStatus() == HttpStatus.NOT_FOUND_404) {
+        HttpResponse<String> response = execute(
+                token -> request(apiUrl + "/files/" + id, Map.of("fields", DriveFile.FIELDS), token).GET().build());
+        if (response.statusCode() == HTTP_NOT_FOUND) {
             return null;
         }
         return fromJson(checkOk(response), DriveFile.class);
@@ -134,9 +147,8 @@ public class DriveApi {
      */
     public DriveFile createFolder(String name, String parentId) throws GoogleDriveException {
         String metadata = gson.toJson(Map.of("name", name, "mimeType", FOLDER_MIME_TYPE, "parents", List.of(parentId)));
-        String body = executeOk(token -> request(HttpMethod.POST.asString(), API_URL + "/files", token)
-                .param("fields", DriveFile.FIELDS)
-                .content(new StringContentProvider(JSON, metadata, StandardCharsets.UTF_8)));
+        String body = executeOk(token -> request(apiUrl + "/files", Map.of("fields", DriveFile.FIELDS), token)
+                .header("Content-Type", JSON).POST(BodyPublishers.ofString(metadata, StandardCharsets.UTF_8)).build());
         return requireFile(fromJson(body, DriveFile.class));
     }
 
@@ -154,9 +166,10 @@ public class DriveApi {
      */
     public void trash(String id) throws GoogleDriveException {
         String body = gson.toJson(Map.of("trashed", true));
-        ContentResponse response = execute(token -> request("PATCH", API_URL + "/files/" + id, token)
-                .param("fields", "id").content(new StringContentProvider(JSON, body, StandardCharsets.UTF_8)));
-        if (response.getStatus() != HttpStatus.NOT_FOUND_404) {
+        HttpResponse<String> response = execute(
+                token -> request(apiUrl + "/files/" + id, Map.of("fields", "id"), token).header("Content-Type", JSON)
+                        .method("PATCH", BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build());
+        if (response.statusCode() != HTTP_NOT_FOUND) {
             checkOk(response);
         }
     }
@@ -165,9 +178,9 @@ public class DriveApi {
      * Deletes a file permanently.
      */
     public void delete(String id) throws GoogleDriveException {
-        ContentResponse response = execute(
-                token -> request(HttpMethod.DELETE.asString(), API_URL + "/files/" + id, token));
-        if (response.getStatus() != HttpStatus.NOT_FOUND_404) {
+        HttpResponse<String> response = execute(
+                token -> request(apiUrl + "/files/" + id, Map.of(), token).DELETE().build());
+        if (response.statusCode() != HTTP_NOT_FOUND) {
             checkOk(response);
         }
     }
@@ -241,14 +254,15 @@ public class DriveApi {
 
     private String startUpload(String name, String mimeType, String folderId, long total) throws GoogleDriveException {
         String metadata = gson.toJson(Map.of("name", name, "parents", List.of(folderId)));
-        ContentResponse response = execute(token -> request(HttpMethod.POST.asString(), UPLOAD_URL, token)
-                .param("uploadType", "resumable").param("fields", DriveFile.FIELDS)
-                .header("X-Upload-Content-Type", mimeType).header("X-Upload-Content-Length", String.valueOf(total))
-                .content(new StringContentProvider(JSON, metadata, StandardCharsets.UTF_8)));
+        HttpResponse<String> response = execute(
+                token -> request(uploadUrl, Map.of("uploadType", "resumable", "fields", DriveFile.FIELDS), token)
+                        .header("X-Upload-Content-Type", mimeType)
+                        .header("X-Upload-Content-Length", String.valueOf(total)).header("Content-Type", JSON)
+                        .POST(BodyPublishers.ofString(metadata, StandardCharsets.UTF_8)).build());
         checkOk(response);
-        String location = response.getHeaders().get(HttpHeader.LOCATION);
+        String location = response.headers().firstValue("Location").orElse(null);
         if (location == null || location.isBlank()) {
-            throw new GoogleDriveException("Upload session URL missing in response", response.getStatus());
+            throw new GoogleDriveException("Upload session URL missing in response", response.statusCode());
         }
         return location;
     }
@@ -256,28 +270,31 @@ public class DriveApi {
     private UploadState sendChunk(String sessionUrl, ByteBuffer chunk, long offset, int length, long total)
             throws GoogleDriveException {
         String range = length == 0 ? "bytes */" + total : "bytes " + offset + "-" + (offset + length - 1) + "/" + total;
-        ContentResponse response = execute(token -> request(HttpMethod.PUT.asString(), sessionUrl, token)
-                .timeout(CHUNK_TIMEOUT_SECONDS, TimeUnit.SECONDS).header(HttpHeader.CONTENT_RANGE, range)
-                .content(new ByteBufferContentProvider("application/octet-stream", chunk.duplicate())));
+        // The buffer is heap based, so the bytes of this chunk are a slice of its backing array.
+        HttpResponse<String> response = execute(
+                token -> request(sessionUrl, Map.of(), token)
+                        .timeout(Duration.ofSeconds(CHUNK_TIMEOUT_SECONDS)).header("Content-Range", range)
+                        .header("Content-Type", "application/octet-stream").PUT(BodyPublishers
+                                .ofByteArray(chunk.array(), chunk.arrayOffset() + chunk.position(), chunk.remaining()))
+                        .build());
         return toUploadState(response);
     }
 
     private UploadState queryUpload(String sessionUrl, long total) throws GoogleDriveException {
-        ContentResponse response = execute(token -> request(HttpMethod.PUT.asString(), sessionUrl, token)
-                .header(HttpHeader.CONTENT_RANGE, "bytes */" + total)
-                .content(new ByteBufferContentProvider(ByteBuffer.allocate(0))));
+        HttpResponse<String> response = execute(token -> request(sessionUrl, Map.of(), token)
+                .header("Content-Range", "bytes */" + total).PUT(BodyPublishers.noBody()).build());
         return toUploadState(response);
     }
 
-    private UploadState toUploadState(ContentResponse response) throws GoogleDriveException {
-        int status = response.getStatus();
-        if (status == HttpStatus.OK_200 || status == HttpStatus.CREATED_201) {
-            return new UploadState(0, requireFile(fromJson(response.getContentAsString(), DriveFile.class)));
+    private UploadState toUploadState(HttpResponse<String> response) throws GoogleDriveException {
+        int status = response.statusCode();
+        if (status == HTTP_OK || status == HTTP_CREATED) {
+            return new UploadState(0, requireFile(fromJson(response.body(), DriveFile.class)));
         }
         if (status == HTTP_RESUME_INCOMPLETE) {
-            return new UploadState(parseRange(response.getHeaders().get(HttpHeader.RANGE)), null);
+            return new UploadState(parseRange(response.headers().firstValue("Range").orElse(null)), null);
         }
-        throw toException(gson, status, response.getContentAsString());
+        throw toException(gson, status, response.body());
     }
 
     private List<DriveFile> list(String query, String orderBy) throws GoogleDriveException {
@@ -285,12 +302,16 @@ public class DriveApi {
         String pageToken = null;
         do {
             String currentToken = pageToken;
-            String body = executeOk(token -> {
-                Request request = request(HttpMethod.GET.asString(), API_URL + "/files", token).param("q", query)
-                        .param("orderBy", orderBy).param("pageSize", "1000").param("spaces", "drive")
-                        .param("fields", "nextPageToken,files(" + DriveFile.FIELDS + ")");
-                return currentToken != null ? request.param("pageToken", currentToken) : request;
-            });
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("q", query);
+            params.put("orderBy", orderBy);
+            params.put("pageSize", "1000");
+            params.put("spaces", "drive");
+            params.put("fields", "nextPageToken,files(" + DriveFile.FIELDS + ")");
+            if (currentToken != null) {
+                params.put("pageToken", currentToken);
+            }
+            String body = executeOk(token -> request(apiUrl + "/files", params, token).GET().build());
             FileList page = fromJson(body, FileList.class);
             List<DriveFile> files = page != null ? page.files : null;
             if (files != null) {
@@ -301,24 +322,22 @@ public class DriveApi {
         return result;
     }
 
-    private Request request(String method, String url, String accessToken) {
-        // Redirects are not followed: Google answers a partial upload with "308 Resume Incomplete" without a
-        // Location header, which Jetty would otherwise treat as a failed redirect.
-        return httpClient.newRequest(url).method(method).timeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .followRedirects(false).header(HttpHeader.AUTHORIZATION, "Bearer " + accessToken);
+    private HttpRequest.Builder request(String url, Map<String, String> params, String accessToken) {
+        return HttpRequest.newBuilder(URI.create(withQuery(url, params))).timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
+                .header("Authorization", "Bearer " + accessToken);
     }
 
     /**
      * Sends a request; on HTTP 401 the token is refreshed and the request is sent once more.
      */
-    private ContentResponse execute(RequestFactory factory) throws GoogleDriveException {
-        ContentResponse response = send(factory.create(tokenProvider.getAccessToken(false)));
-        if (response.getStatus() == HttpStatus.UNAUTHORIZED_401) {
+    private HttpResponse<String> execute(RequestFactory factory) throws GoogleDriveException {
+        HttpResponse<String> response = send(factory.create(tokenProvider.getAccessToken(false)));
+        if (response.statusCode() == HTTP_UNAUTHORIZED) {
             // The token may have been revoked or expired early, try once with a fresh one.
             response = send(factory.create(tokenProvider.getAccessToken(true)));
         }
-        if (response.getStatus() == HttpStatus.UNAUTHORIZED_401) {
-            throw new GoogleDriveAuthException(errorMessage(gson, response.getStatus(), response.getContentAsString()));
+        if (response.statusCode() == HTTP_UNAUTHORIZED) {
+            throw new GoogleDriveAuthException(errorMessage(gson, response.statusCode(), response.body()));
         }
         return response;
     }
@@ -327,23 +346,48 @@ public class DriveApi {
         return checkOk(execute(factory));
     }
 
-    private String checkOk(ContentResponse response) throws GoogleDriveException {
-        int status = response.getStatus();
+    private String checkOk(HttpResponse<String> response) throws GoogleDriveException {
+        int status = response.statusCode();
         if (status < 200 || status >= 300) {
-            throw toException(gson, status, response.getContentAsString());
+            throw toException(gson, status, response.body());
         }
-        return response.getContentAsString();
+        return response.body();
     }
 
-    private ContentResponse send(Request request) throws GoogleDriveException {
+    private HttpResponse<String> send(HttpRequest request) throws GoogleDriveException {
         try {
-            return request.send();
+            return httpClient.send(request, BodyHandlers.ofString());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new GoogleDriveException("Request interrupted", e);
-        } catch (TimeoutException | ExecutionException e) {
+        } catch (IOException e) {
             throw new GoogleDriveException("Cannot reach Google Drive: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Appends query parameters to a URL.
+     */
+    static String withQuery(String url, Map<String, String> params) {
+        if (params.isEmpty()) {
+            return url;
+        }
+        return url + (url.contains("?") ? "&" : "?") + encodeParams(params);
+    }
+
+    /**
+     * Encodes parameters as {@code name=value} pairs joined by {@code &}, for a query string or a form body.
+     */
+    static String encodeParams(Map<String, String> params) {
+        StringBuilder result = new StringBuilder();
+        params.forEach((name, value) -> {
+            if (result.length() > 0) {
+                result.append('&');
+            }
+            result.append(URLEncoder.encode(name, StandardCharsets.UTF_8)).append('=')
+                    .append(URLEncoder.encode(value, StandardCharsets.UTF_8));
+        });
+        return result.toString();
     }
 
     private <T> @Nullable T fromJson(String body, Class<T> type) throws GoogleDriveException {

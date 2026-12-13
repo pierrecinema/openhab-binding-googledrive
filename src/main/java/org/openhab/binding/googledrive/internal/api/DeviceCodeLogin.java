@@ -14,19 +14,20 @@ package org.openhab.binding.googledrive.internal.api;
 
 import static org.openhab.binding.googledrive.internal.GoogleDriveBindingConstants.*;
 
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpResponse;
+import java.net.http.HttpResponse.BodyHandlers;
+import java.time.Duration;
 import java.time.Instant;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
-import org.eclipse.jetty.client.HttpClient;
-import org.eclipse.jetty.client.api.ContentResponse;
-import org.eclipse.jetty.client.util.FormContentProvider;
-import org.eclipse.jetty.http.HttpMethod;
-import org.eclipse.jetty.http.HttpStatus;
-import org.eclipse.jetty.util.Fields;
 import org.openhab.binding.googledrive.internal.api.dto.DeviceCodeResponse;
 import org.openhab.binding.googledrive.internal.api.dto.TokenResponse;
 import org.openhab.core.auth.client.oauth2.AccessTokenResponse;
@@ -63,6 +64,7 @@ public class DeviceCodeLogin {
     public record PollResult(PollStatus status, @Nullable AccessTokenResponse token) {
     }
 
+    private static final int HTTP_OK = 200;
     private static final int TIMEOUT_SECONDS = 20;
     private static final String GRANT_TYPE_DEVICE_CODE = "urn:ietf:params:oauth:grant-type:device_code";
 
@@ -82,40 +84,42 @@ public class DeviceCodeLogin {
      * Requests a new device code and user code from Google.
      */
     public DeviceCodeResponse requestCode() throws GoogleDriveException {
-        Fields fields = new Fields();
+        Map<String, String> fields = new LinkedHashMap<>();
         fields.put("client_id", clientId);
         fields.put("scope", OAUTH_SCOPE);
-        ContentResponse response = post(OAUTH_DEVICE_URL, fields);
-        return parseDeviceCode(gson, response.getStatus(), response.getContentAsString());
+        HttpResponse<String> response = post(OAUTH_DEVICE_URL, fields);
+        return parseDeviceCode(gson, response.statusCode(), response.body());
     }
 
     /**
      * Asks Google once whether the user has completed the login for the given device code.
      */
     public PollResult poll(String deviceCode) throws GoogleDriveException {
-        Fields fields = new Fields();
+        Map<String, String> fields = new LinkedHashMap<>();
         fields.put("client_id", clientId);
         fields.put("client_secret", clientSecret);
         fields.put("device_code", deviceCode);
         fields.put("grant_type", GRANT_TYPE_DEVICE_CODE);
-        ContentResponse response = post(OAUTH_TOKEN_URL, fields);
-        return parseToken(gson, response.getStatus(), response.getContentAsString(), Instant.now());
+        HttpResponse<String> response = post(OAUTH_TOKEN_URL, fields);
+        return parseToken(gson, response.statusCode(), response.body(), Instant.now());
     }
 
-    private ContentResponse post(String url, Fields fields) throws GoogleDriveException {
+    private HttpResponse<String> post(String url, Map<String, String> fields) throws GoogleDriveException {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(BodyPublishers.ofString(DriveApi.encodeParams(fields))).build();
         try {
-            return httpClient.newRequest(url).method(HttpMethod.POST).timeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .content(new FormContentProvider(fields)).send();
+            return httpClient.send(request, BodyHandlers.ofString());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new GoogleDriveException("Request interrupted", e);
-        } catch (TimeoutException | ExecutionException e) {
+        } catch (IOException e) {
             throw new GoogleDriveException("Cannot reach Google: " + e.getMessage(), e);
         }
     }
 
     static DeviceCodeResponse parseDeviceCode(Gson gson, int status, String body) throws GoogleDriveException {
-        if (status == HttpStatus.OK_200) {
+        if (status == HTTP_OK) {
             DeviceCodeResponse code = fromJson(gson, body, DeviceCodeResponse.class);
             if (code != null && code.deviceCode != null && code.userCode != null) {
                 return code;
@@ -128,7 +132,7 @@ public class DeviceCodeLogin {
     static PollResult parseToken(Gson gson, int status, String body, Instant now) throws GoogleDriveException {
         TokenResponse token = fromJson(gson, body, TokenResponse.class);
         String accessToken = token != null ? token.accessToken : null;
-        if (status == HttpStatus.OK_200 && token != null && accessToken != null) {
+        if (status == HTTP_OK && token != null && accessToken != null) {
             AccessTokenResponse result = new AccessTokenResponse();
             result.setAccessToken(accessToken);
             result.setRefreshToken(token.refreshToken);

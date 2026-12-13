@@ -15,6 +15,8 @@ package org.openhab.binding.googledrive.internal.handler;
 import static org.openhab.binding.googledrive.internal.GoogleDriveBindingConstants.*;
 
 import java.io.IOException;
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Set;
@@ -23,7 +25,6 @@ import java.util.concurrent.TimeUnit;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
-import org.eclipse.jetty.client.HttpClient;
 import org.openhab.binding.googledrive.internal.action.GoogleDriveAccountActions;
 import org.openhab.binding.googledrive.internal.api.DeviceCodeLogin;
 import org.openhab.binding.googledrive.internal.api.DeviceCodeLogin.PollResult;
@@ -91,10 +92,13 @@ public class GoogleDriveAccountHandler extends BaseBridgeHandler implements Toke
     private Instant pendingCodeExpiry = Instant.MIN;
     private long pollSeconds = MIN_POLL_SECONDS;
 
-    public GoogleDriveAccountHandler(Bridge bridge, OAuthFactory oAuthFactory, HttpClient httpClient) {
+    public GoogleDriveAccountHandler(Bridge bridge, OAuthFactory oAuthFactory) {
         super(bridge);
         this.oAuthFactory = oAuthFactory;
-        this.httpClient = httpClient;
+        // Redirects are not followed: Google answers a partial upload with "308 Resume Incomplete" without a
+        // Location header, which would otherwise count as a failed redirect.
+        this.httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(Duration.ofSeconds(20)).build();
     }
 
     @Override

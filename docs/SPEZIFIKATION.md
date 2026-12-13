@@ -39,7 +39,7 @@ Das Binding wird von Anfang an so gebaut, dass es 1:1 als Pull Request in
 | Metadaten | `src/main/resources/OH-INF/addon/addon.xml`, Thing-Typen in `OH-INF/thing/*.xml`, Konfiguration in `OH-INF/config/*.xml` |
 | i18n | `OH-INF/i18n/googledrive.properties` (Englisch, Basis) + `googledrive_de.properties` |
 | Code-Stil | EPL-2.0-Header, `@NonNullByDefault`, Spotless-Formatierung, keine Warnungen aus SAT (Checkstyle, PMD, SpotBugs) |
-| Abhängigkeiten | **Keine Fremdbibliotheken.** Nur was openHAB Core mitbringt: Jetty `HttpClient` (`HttpClientFactory`), Gson, `OAuthFactory`/`OAuthClientService` |
+| Abhängigkeiten | **Keine Fremdbibliotheken.** Nur was openHAB Core mitbringt: der HTTP-Client des JDK (`java.net.http`), seit 0.4.2 statt Jetty, damit das Binding auch auf openHAB 5.3 läuft, Gson, `OAuthFactory`/`OAuthClientService` |
 | Logging | SLF4J, keine Tokens/Keys/Secrets in Logs |
 | Threads | Nur `ThingHandler.scheduler` bzw. `ThreadPoolManager`, keine eigenen Threads |
 | Doku | `README.md` nach openHAB-Vorlage (Supported Things, Discovery, Configuration, Channels, Full Example) inkl. Anleitung Google Cloud Console |
