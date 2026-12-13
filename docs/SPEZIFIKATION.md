@@ -260,6 +260,7 @@ end
 - `DriveApiTest` – Parsen von Beispielantworten (JSON-Fixtures), Fehlercodes
 - `ResumableUploadTest` – Stückgrößen, Wiederaufnahme nach `308 Resume Incomplete`
 - Manuell: offizielles Docker-Image openHAB 5.2.1, echtes Google-Konto, Backup ~50–300 MB
+- Manuell (0.5.0): openHAB 5.3.0.M6 unter Windows – Binding startet, Konto-Thing fragt Google über `java.net.http` an
 
 ### 7.5a Hinweise Docker
 - Das Binding selbst verhält sich gleich – es nutzt nur `${OPENHAB_USERDATA}` (im Container `/openhab/userdata`) und ausgehendes HTTPS.
