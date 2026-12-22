@@ -335,7 +335,7 @@ end
 
 ## Dashboard Widget
 
-A ready-made card for Main UI shows status, last upload, file, size, backups in Drive, storage quota, a progress bar during uploads and an "Upload now" button.
+A ready-made card for Main UI shows status, last upload, file, size, backups in Drive, storage quota, a progress bar during transfers, an "Upload now" button and a button to select and download a backup.
 The last upload turns orange when it is older than a configurable number of days. Texts are available in English and German.
 
 ![Dashboard widget](docs/images/widget-backup-card.png)
@@ -345,7 +345,7 @@ Installation:
 1. Open **Developer Tools → Widgets → +** in Main UI.
 1. Replace the content with [widgets/googledrive_backup_card.yaml](widgets/googledrive_backup_card.yaml) and save.
 1. On a page, add the widget **googledrive_backup_card** (under "Personal widgets") and select your items in its properties.
-   `errorItem`, `quotaUsedItem` and `quotaTotalItem` are optional.
+   `downloadItem`, `errorItem`, `quotaUsedItem` and `quotaTotalItem` are optional.
 
 Example configuration on a page:
 
@@ -360,6 +360,7 @@ config:
   countItem: BackupUpload_Backups_in_Drive
   progressItem: BackupUpload_Fortschritt
   uploadItem: BackupUpload_Jetzt_hochladen
+  downloadItem: BackupUpload_Herunterladen
   quotaUsedItem: GoogleDriveKonto_Speicher_belegt
   quotaTotalItem: GoogleDriveKonto_Speicher_gesamt
 ```

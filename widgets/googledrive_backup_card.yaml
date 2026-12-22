@@ -75,6 +75,12 @@ props:
       context: item
       required: true
       groupName: backup
+    - name: downloadItem
+      label: Download backup item
+      description: Optional, shows a button to select a backup in Google Drive and download it to the server
+      type: TEXT
+      context: item
+      groupName: backup
     - name: errorItem
       label: Last error item
       description: Optional, shown when the status is ERROR
@@ -138,7 +144,7 @@ slots:
                       padding: 3px 10px
                       border-radius: 12px
                       white-space: nowrap
-                      background: "=({OK: 'var(--f7-color-green)', UPLOADING: 'var(--f7-color-blue)', WAITING: 'var(--f7-color-orange)', ERROR: 'var(--f7-color-red)'})[items[props.statusItem].state] || 'var(--f7-color-gray)'"
+                      background: "=({OK: 'var(--f7-color-green)', UPLOADING: 'var(--f7-color-blue)', DOWNLOADING: 'var(--f7-color-blue)', WAITING: 'var(--f7-color-orange)', ERROR: 'var(--f7-color-red)'})[items[props.statusItem].state] || 'var(--f7-color-gray)'"
     - component: f7-card-content
       config:
         style:
@@ -227,7 +233,7 @@ slots:
                       font-weight: 500
           - component: f7-block
             config:
-              visible: "=items[props.statusItem].state === 'UPLOADING'"
+              visible: "=['UPLOADING', 'DOWNLOADING'].includes(items[props.statusItem].state)"
               style:
                 margin: 10px 0 4px
                 padding: 0
@@ -235,7 +241,7 @@ slots:
               default:
                 - component: Label
                   config:
-                    text: "=(props.lang === 'de' ? 'Lädt hoch … ' : 'Uploading … ') + Math.round(Number.parseFloat(items[props.progressItem].state) || 0) + ' %'"
+                    text: "=(items[props.statusItem].state === 'DOWNLOADING' ? (props.lang === 'de' ? 'Lädt herunter … ' : 'Downloading … ') : (props.lang === 'de' ? 'Lädt hoch … ' : 'Uploading … ')) + Math.round(Number.parseFloat(items[props.progressItem].state) || 0) + ' %'"
                     style:
                       font-size: 12px
                       color: var(--f7-color-blue)
@@ -290,6 +296,8 @@ slots:
         style:
           justify-content: center
           border-top: none
+          flex-direction: column
+          gap: 8px
       slots:
         default:
           - component: oh-button
@@ -299,11 +307,24 @@ slots:
               fill: true
               round: true
               color: blue
-              disabled: "=items[props.statusItem].state === 'UPLOADING'"
+              disabled: "=['UPLOADING', 'DOWNLOADING'].includes(items[props.statusItem].state)"
               action: command
               actionItem: =props.uploadItem
               actionCommand: "ON"
               actionConfirmation: "=props.lang === 'de' ? 'Neuestes Backup jetzt zu Google Drive hochladen?' : 'Upload the newest backup to Google Drive now?'"
               actionFeedback: "=props.lang === 'de' ? 'Upload gestartet' : 'Upload started'"
+              style:
+                width: 100%
+          - component: oh-button
+            config:
+              visible: "=!!props.downloadItem"
+              text: "=props.lang === 'de' ? 'Backup herunterladen' : 'Download backup'"
+              iconF7: arrow_down_circle
+              outline: true
+              round: true
+              color: blue
+              disabled: "=['UPLOADING', 'DOWNLOADING'].includes(items[props.statusItem].state)"
+              action: options
+              actionItem: =props.downloadItem
               style:
                 width: 100%
