@@ -11,7 +11,7 @@ For each new release update the version in the changelog and the JAR link at the
 
 Uploads your openHAB backups to Google Drive and removes old backups there. Everything is set up in the openHAB UI: no shell scripts, no rclone, no sudo rules.
 
-**Requires openHAB 5.0 or later.** Since 0.5.0 it uses no library that openHAB 5.3 removes (Jetty 9, Jackson 2, `javax.servlet`), so the same JAR is meant for 5.0 up to 5.3. I have tested it on 5.2.1 only, please tell me how it runs on 5.3.
+**Requires openHAB 5.0 or later.** Since 0.5.0 it uses no library that openHAB 5.3 removes (Jetty 9, Jackson 2, `javax.servlet`), so the same JAR is meant for 5.0 up to 5.3. Version 0.6.0 is tested on 5.2.1. Version 0.5.0 also started on 5.3.0.M6. Please tell me how it runs on 5.3.
 
 ## Features
 
@@ -20,11 +20,12 @@ Uploads your openHAB backups to Google Drive and removes old backups there. Ever
 - A backup is only uploaded when the ZIP file is complete. The binding opens the archive and checks every entry, so half-written files never reach Google Drive and never push a good backup out during cleanup
 - Checksum check after the upload, files already in Google Drive are not uploaded twice
 - Keeps the last _N_ backups in Google Drive, older ones go to the trash (or are deleted)
+- Select a backup in Google Drive and download it back to the server, with checksum check. The binding does not restore it, the README explains how to do that with the restore script of openHAB
 - Optional cleanup of the local backup folder. A local backup is only deleted when it is safely in Google Drive
 - Minimal permission: the binding can only see the files it created itself
 - Channels for status, progress, last upload, last file, size, number of backups in Drive, last error and storage quota
-- Rule actions `uploadLatest()`, `uploadFile(fileName)`, `cleanup()` and `logout`
-- Dashboard widget with status, progress and an "Upload now" button
+- Rule actions `uploadLatest()`, `uploadFile(fileName)`, `listDriveBackups()`, `downloadBackup(fileName)`, `cleanup()` and `logout`
+- Dashboard widget with status, progress, an "Upload now" button and a button to select and download a backup
 - English and German texts
 
 ## Setup in short
@@ -37,6 +38,10 @@ Uploads your openHAB backups to Google Drive and removes old backups there. Ever
 **Update:** delete the old JAR from the `addons` folder and copy the new one. Things, items and the Google login are kept.
 
 ## Changelog
+
+### Version 0.6.0
+- Select a backup in Google Drive and download it to `userdata/backup/download`, with a new channel, rule actions or the dashboard widget
+- Existing things get the new channels automatically. To get the new button, replace the widget and set `downloadItem`
 
 ### Version 0.5.0
 - No more Jetty: web requests use the HTTP client of Java itself, so the binding does not depend on libraries that openHAB 5.3 removes
@@ -67,5 +72,5 @@ Source and issues: https://github.com/pierrecinema/openhab-binding-googledrive
 
 Problems and ideas are welcome here in the thread or as GitHub issue.
 
-https://github.com/pierrecinema/openhab-binding-googledrive/releases/download/v0.5.0/org.openhab.binding.googledrive-0.5.0.jar
+https://github.com/pierrecinema/openhab-binding-googledrive/releases/download/v0.6.0/org.openhab.binding.googledrive-0.6.0.jar
 ````
