@@ -76,6 +76,7 @@ public class DriveApi {
     private static final int MAX_CHUNK_RETRIES = 5;
     private static final int HTTP_OK = 200;
     private static final int HTTP_CREATED = 201;
+    private static final int HTTP_PARTIAL_CONTENT = 206;
     private static final int HTTP_RESUME_INCOMPLETE = 308;
     private static final int HTTP_UNAUTHORIZED = 401;
     private static final int HTTP_NOT_FOUND = 404;
@@ -183,6 +184,77 @@ public class DriveApi {
         if (response.statusCode() != HTTP_NOT_FOUND) {
             checkOk(response);
         }
+    }
+
+    /**
+     * Downloads a file into a local file, in chunks. If the local file already contains the first bytes of a
+     * download that was interrupted, the download continues behind them. After a network or server error the
+     * chunk is requested again.
+     *
+     * @param id the Drive file id
+     * @param size the size of the file in bytes, as reported by Drive
+     * @param target the local file; it is created or continued
+     * @param listener receives the progress, may be null
+     * @throws GoogleDriveException if the download fails
+     */
+    public void download(String id, long size, Path target, @Nullable ProgressListener listener)
+            throws GoogleDriveException, IOException {
+        try (FileChannel channel = FileChannel.open(target, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+            long offset = channel.size();
+            if (offset > size) {
+                // More than the file holds: not a part of this file, start again.
+                channel.truncate(0);
+                offset = 0;
+            }
+            int failures = 0;
+            while (offset < size) {
+                long start = offset;
+                long end = Math.min(start + CHUNK_SIZE, size) - 1;
+                byte[] chunk;
+                try {
+                    chunk = readChunk(id, start, end, size);
+                } catch (GoogleDriveException e) {
+                    if (!e.isRetryable() || ++failures > MAX_CHUNK_RETRIES) {
+                        throw e;
+                    }
+                    long delay = 1L << Math.min(failures, 5);
+                    logger.debug("Download chunk failed ({}), retry {} in {}s", e.getMessage(), failures, delay);
+                    sleep(delay);
+                    continue;
+                }
+                channel.write(ByteBuffer.wrap(chunk), start);
+                failures = 0;
+                offset = start + chunk.length;
+                if (listener != null) {
+                    listener.progress(offset, size);
+                }
+            }
+            channel.truncate(size);
+        }
+        if (listener != null) {
+            listener.progress(size, size);
+        }
+    }
+
+    /**
+     * Reads the bytes {@code start} to {@code end} (both inclusive) of a file.
+     */
+    private byte[] readChunk(String id, long start, long end, long size) throws GoogleDriveException {
+        HttpResponse<byte[]> response = executeBytes(
+                token -> request(apiUrl + "/files/" + id, Map.of("alt", "media"), token)
+                        .timeout(Duration.ofSeconds(CHUNK_TIMEOUT_SECONDS))
+                        .header("Range", "bytes=" + start + "-" + end).GET().build());
+        int status = response.statusCode();
+        byte[] body = response.body();
+        if (status != HTTP_OK && status != HTTP_PARTIAL_CONTENT) {
+            throw toException(gson, status, new String(body, StandardCharsets.UTF_8));
+        }
+        // 200 means the server ignored the range and sent the whole file; that is only usable for the first chunk.
+        boolean whole = status == HTTP_OK && start == 0 && body.length == size;
+        if (status == HTTP_PARTIAL_CONTENT ? body.length != end - start + 1 : !whole) {
+            throw new GoogleDriveException("Unexpected size of the downloaded data: " + body.length + " bytes");
+        }
+        return body;
     }
 
     /**
@@ -354,6 +426,32 @@ public class DriveApi {
         return response.body();
     }
 
+    /**
+     * Like {@link #execute(RequestFactory)}, but returns the body as bytes.
+     */
+    private HttpResponse<byte[]> executeBytes(RequestFactory factory) throws GoogleDriveException {
+        HttpResponse<byte[]> response = sendBytes(factory.create(tokenProvider.getAccessToken(false)));
+        if (response.statusCode() == HTTP_UNAUTHORIZED) {
+            response = sendBytes(factory.create(tokenProvider.getAccessToken(true)));
+        }
+        if (response.statusCode() == HTTP_UNAUTHORIZED) {
+            throw new GoogleDriveAuthException(
+                    errorMessage(gson, response.statusCode(), new String(response.body(), StandardCharsets.UTF_8)));
+        }
+        return response;
+    }
+
+    private HttpResponse<byte[]> sendBytes(HttpRequest request) throws GoogleDriveException {
+        try {
+            return httpClient.send(request, BodyHandlers.ofByteArray());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new GoogleDriveException("Request interrupted", e);
+        } catch (IOException e) {
+            throw new GoogleDriveException("Cannot reach Google Drive: " + e.getMessage(), e);
+        }
+    }
+
     private HttpResponse<String> send(HttpRequest request) throws GoogleDriveException {
         try {
             return httpClient.send(request, BodyHandlers.ofString());
@@ -410,7 +508,7 @@ public class DriveApi {
             TimeUnit.SECONDS.sleep(seconds);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new GoogleDriveException("Upload interrupted", e);
+            throw new GoogleDriveException("Transfer interrupted", e);
         }
     }
 

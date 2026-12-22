@@ -55,7 +55,13 @@
 			<channel id="remoteCount" typeId="remoteCount"/>
 			<channel id="lastError" typeId="lastError"/>
 			<channel id="event" typeId="event"/>
+			<channel id="download" typeId="download"/>
+			<channel id="lastDownload" typeId="lastDownload"/>
 		</channels>
+
+		<properties>
+			<property name="thingTypeVersion">1</property>
+		</properties>
 
 		<config-description>
 			<parameter name="sourceFolder" type="text">
@@ -155,7 +161,7 @@
 	<channel-type id="status">
 		<item-type>String</item-type>
 		<label>Status</label>
-		<description>Current upload status</description>
+		<description>Current upload or download status</description>
 		<tags>
 			<tag>Status</tag>
 		</tags>
@@ -164,6 +170,7 @@
 				<option value="IDLE">Idle</option>
 				<option value="WAITING">Waiting for file</option>
 				<option value="UPLOADING">Uploading</option>
+				<option value="DOWNLOADING">Downloading</option>
 				<option value="OK">OK</option>
 				<option value="ERROR">Error</option>
 			</options>
@@ -173,7 +180,7 @@
 	<channel-type id="progress">
 		<item-type>Number:Dimensionless</item-type>
 		<label>Progress</label>
-		<description>Progress of the running upload</description>
+		<description>Progress of the running upload or download</description>
 		<state readOnly="true" min="0" max="100" pattern="%d %%"/>
 	</channel-type>
 
@@ -218,15 +225,31 @@
 
 	<channel-type id="event">
 		<kind>trigger</kind>
-		<label>Upload Event</label>
-		<description>Triggered when an upload starts, succeeds or fails</description>
+		<label>Transfer Event</label>
+		<description>Triggered when an upload or download starts, succeeds or fails</description>
 		<event>
 			<options>
 				<option value="UPLOAD_STARTED">Upload started</option>
 				<option value="UPLOAD_SUCCESS">Upload succeeded</option>
 				<option value="UPLOAD_FAILED">Upload failed</option>
+				<option value="DOWNLOAD_STARTED">Download started</option>
+				<option value="DOWNLOAD_SUCCESS">Download succeeded</option>
+				<option value="DOWNLOAD_FAILED">Download failed</option>
 			</options>
 		</event>
+	</channel-type>
+
+	<channel-type id="download">
+		<item-type>String</item-type>
+		<label>Download Backup</label>
+		<description>Select a backup in Google Drive to download it to the server. "latest" selects the newest one.</description>
+	</channel-type>
+
+	<channel-type id="lastDownload">
+		<item-type>String</item-type>
+		<label>Last Download</label>
+		<description>Name of the last downloaded backup</description>
+		<state readOnly="true"/>
 	</channel-type>
 
 </thing:thing-descriptions>

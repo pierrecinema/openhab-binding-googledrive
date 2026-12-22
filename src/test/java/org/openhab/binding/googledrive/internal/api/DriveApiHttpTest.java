@@ -21,7 +21,9 @@ import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
@@ -50,9 +52,12 @@ class DriveApiHttpTest {
     }
 
     private final List<Received> requests = new CopyOnWriteArrayList<>();
+    private final List<String> ranges = new CopyOnWriteArrayList<>();
     private @Nullable HttpServer server;
     private @Nullable DriveApi api;
     private int chunksSeen;
+    private byte[] content = new byte[0];
+    private int serverErrors;
 
     @BeforeEach
     void start() throws IOException {
@@ -83,6 +88,10 @@ class DriveApiHttpTest {
                 String.valueOf(exchange.getRequestHeaders().getFirst("Content-Type")), String.valueOf(range), body));
 
         String path = exchange.getRequestURI().getPath();
+        if (path.equals("/drive/v3/files/backup1")) {
+            sendContent(exchange);
+            return;
+        }
         int status = 200;
         String response = "{}";
         if (path.equals("/upload/drive/v3/files") && exchange.getRequestMethod().equals("POST")) {
@@ -107,6 +116,22 @@ class DriveApiHttpTest {
         byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
         exchange.getResponseBody().write(bytes);
+        exchange.close();
+    }
+
+    /** Answers a download request with the requested range. */
+    private void sendContent(HttpExchange exchange) throws IOException {
+        if (serverErrors > 0) {
+            serverErrors--;
+            exchange.sendResponseHeaders(503, -1);
+            exchange.close();
+            return;
+        }
+        String[] range = exchange.getRequestHeaders().getFirst("Range").substring("bytes=".length()).split("-");
+        byte[] part = Arrays.copyOfRange(content, Integer.parseInt(range[0]), Integer.parseInt(range[1]) + 1);
+        ranges.add(range[0] + "-" + range[1]);
+        exchange.sendResponseHeaders(206, part.length);
+        exchange.getResponseBody().write(part);
         exchange.close();
     }
 
@@ -175,5 +200,58 @@ class DriveApiHttpTest {
         assertEquals(2, puts.size());
         assertEquals("bytes 5-9/10", puts.get(1).contentRange());
         assertEquals("56789", puts.get(1).body());
+    }
+
+    @Test
+    void downloadReadsSeveralChunks(@TempDir Path dir) throws Exception {
+        content = new byte[DriveApi.CHUNK_SIZE + 10];
+        new Random(1).nextBytes(content);
+        Path file = dir.resolve("b.zip.part");
+
+        api().download("backup1", content.length, file, null);
+
+        assertArrayEquals(content, Files.readAllBytes(file));
+        assertEquals(List.of("0-" + (DriveApi.CHUNK_SIZE - 1), DriveApi.CHUNK_SIZE + "-" + (content.length - 1)),
+                ranges);
+        assertTrue(requests.get(0).uri().contains("alt=media"));
+    }
+
+    @Test
+    void downloadContinuesInterruptedFile(@TempDir Path dir) throws Exception {
+        content = "0123456789".getBytes(StandardCharsets.UTF_8);
+        Path file = Files.writeString(dir.resolve("b.zip.part"), "0123");
+
+        api().download("backup1", content.length, file, null);
+
+        assertEquals("0123456789", Files.readString(file));
+        assertEquals(List.of("4-9"), ranges);
+    }
+
+    @Test
+    void downloadReplacesTooLongFile(@TempDir Path dir) throws Exception {
+        content = "0123".getBytes(StandardCharsets.UTF_8);
+        Path file = Files.writeString(dir.resolve("b.zip.part"), "something longer");
+
+        api().download("backup1", content.length, file, null);
+
+        assertEquals("0123", Files.readString(file));
+    }
+
+    @Test
+    void downloadRetriesAfterServerError(@TempDir Path dir) throws Exception {
+        content = "0123".getBytes(StandardCharsets.UTF_8);
+        serverErrors = 1;
+        Path file = dir.resolve("b.zip.part");
+
+        api().download("backup1", content.length, file, null);
+
+        assertEquals("0123", Files.readString(file));
+    }
+
+    @Test
+    void downloadOfMissingFileFails(@TempDir Path dir) {
+        GoogleDriveException e = assertThrows(GoogleDriveException.class,
+                () -> api().download("gone", 4, dir.resolve("b.zip.part"), null));
+        assertEquals(404, e.getHttpStatus());
     }
 }

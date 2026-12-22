@@ -49,6 +49,8 @@ public class GoogleDriveBindingConstants {
     public static final String CHANNEL_REMOTE_COUNT = "remoteCount";
     public static final String CHANNEL_LAST_ERROR = "lastError";
     public static final String CHANNEL_EVENT = "event";
+    public static final String CHANNEL_DOWNLOAD = "download";
+    public static final String CHANNEL_LAST_DOWNLOAD = "lastDownload";
 
     // Google OAuth2 (RFC 8628 device authorization grant)
     public static final String OAUTH_DEVICE_URL = "https://oauth2.googleapis.com/device/code";

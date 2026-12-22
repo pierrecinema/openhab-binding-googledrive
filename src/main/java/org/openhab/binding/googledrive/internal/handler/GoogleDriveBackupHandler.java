@@ -16,7 +16,9 @@ import static org.openhab.binding.googledrive.internal.GoogleDriveBindingConstan
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -32,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
+import org.openhab.binding.googledrive.internal.GoogleDriveStateDescriptionProvider;
 import org.openhab.binding.googledrive.internal.action.GoogleDriveBackupActions;
 import org.openhab.binding.googledrive.internal.api.DriveApi;
 import org.openhab.binding.googledrive.internal.api.GoogleDriveAuthException;
@@ -58,6 +61,7 @@ import org.openhab.core.thing.binding.BaseThingHandler;
 import org.openhab.core.thing.binding.ThingHandler;
 import org.openhab.core.thing.binding.ThingHandlerService;
 import org.openhab.core.types.Command;
+import org.openhab.core.types.StateOption;
 import org.openhab.core.types.UnDefType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -77,12 +81,21 @@ public class GoogleDriveBackupHandler extends BaseThingHandler {
     public static final String STATUS_IDLE = "IDLE";
     public static final String STATUS_WAITING = "WAITING";
     public static final String STATUS_UPLOADING = "UPLOADING";
+    public static final String STATUS_DOWNLOADING = "DOWNLOADING";
     public static final String STATUS_OK = "OK";
     public static final String STATUS_ERROR = "ERROR";
 
     public static final String EVENT_STARTED = "UPLOAD_STARTED";
     public static final String EVENT_SUCCESS = "UPLOAD_SUCCESS";
     public static final String EVENT_FAILED = "UPLOAD_FAILED";
+    public static final String EVENT_DOWNLOAD_STARTED = "DOWNLOAD_STARTED";
+    public static final String EVENT_DOWNLOAD_SUCCESS = "DOWNLOAD_SUCCESS";
+    public static final String EVENT_DOWNLOAD_FAILED = "DOWNLOAD_FAILED";
+
+    /** Subfolder of the source folder that receives downloaded backups. */
+    public static final String DOWNLOAD_FOLDER = "download";
+    /** The request that selects the newest backup in Google Drive. */
+    public static final String LATEST = "latest";
 
     static final String PROPERTY_FOLDER_ID = "folderId";
     static final String PROPERTY_FOLDER_PATH = "folderPath";
@@ -92,8 +105,12 @@ public class GoogleDriveBackupHandler extends BaseThingHandler {
     private static final int MAX_ATTEMPTS = 3;
     /** Warn when a stable file is still not a complete archive after this time. */
     private static final int INCOMPLETE_WARNING_SECONDS = 600;
+    /** Free space that must remain after a download. */
+    private static final long DOWNLOAD_SPACE_RESERVE = 50L * 1024 * 1024;
 
     private final Logger logger = LoggerFactory.getLogger(GoogleDriveBackupHandler.class);
+
+    private final GoogleDriveStateDescriptionProvider stateDescriptionProvider;
 
     private GoogleDriveBackupConfiguration config = new GoogleDriveBackupConfiguration();
     private FilePattern pattern = new FilePattern("*.zip");
@@ -103,6 +120,7 @@ public class GoogleDriveBackupHandler extends BaseThingHandler {
     private @Nullable ScheduledFuture<?> scanJob;
     private volatile boolean active;
     private volatile boolean uploading;
+    private volatile boolean downloading;
 
     /** Guards the collections below. */
     private final Object lock = new Object();
@@ -131,8 +149,9 @@ public class GoogleDriveBackupHandler extends BaseThingHandler {
     private record Failure(int attempts, Instant retryAt) {
     }
 
-    public GoogleDriveBackupHandler(Thing thing) {
+    public GoogleDriveBackupHandler(Thing thing, GoogleDriveStateDescriptionProvider stateDescriptionProvider) {
         super(thing);
+        this.stateDescriptionProvider = stateDescriptionProvider;
     }
 
     @Override
@@ -190,6 +209,9 @@ public class GoogleDriveBackupHandler extends BaseThingHandler {
         if (CHANNEL_UPLOAD.equals(channelUID.getId()) && command == OnOffType.ON) {
             uploadLatest();
             updateState(CHANNEL_UPLOAD, OnOffType.OFF);
+        } else if (CHANNEL_DOWNLOAD.equals(channelUID.getId()) && command instanceof StringType) {
+            downloadBackup(command.toString());
+            updateState(CHANNEL_DOWNLOAD, UnDefType.NULL);
         }
     }
 
@@ -254,6 +276,166 @@ public class GoogleDriveBackupHandler extends BaseThingHandler {
         });
     }
 
+    /**
+     * Starts the download of a backup from Google Drive. The file is saved in the folder {@value #DOWNLOAD_FOLDER}
+     * inside the source folder, where it is neither uploaded again nor removed by the local cleanup.
+     *
+     * @param request the file name of the backup, or {@value #LATEST} for the newest backup in Google Drive
+     * @return false if the download was not started
+     */
+    public boolean downloadBackup(String request) {
+        String wanted = request.trim();
+        if (wanted.isEmpty() || wanted.contains("/") || wanted.contains("\\") || wanted.contains("..")) {
+            logger.warn("Invalid backup file name '{}'", request);
+            return false;
+        }
+        synchronized (lock) {
+            if (!active) {
+                logger.warn("Download of {} not started: the thing is not online", wanted);
+                return false;
+            }
+            if (uploading || downloading) {
+                logger.warn("Download of {} not started: another transfer is running", wanted);
+                return false;
+            }
+            downloading = true;
+        }
+        scheduler.execute(() -> {
+            try {
+                download(wanted);
+            } finally {
+                downloading = false;
+                processQueue();
+            }
+        });
+        return true;
+    }
+
+    /**
+     * Returns the names of the backups in Google Drive, newest first. The options of the channel
+     * {@code download} are updated as well.
+     */
+    public List<String> listDriveBackups() {
+        DriveApi api = getDriveApi();
+        if (api == null) {
+            return List.of();
+        }
+        try {
+            List<DriveFile> remote = RetentionPolicy.backups(api.listFiles(ensureFolder(api)), pattern);
+            publishRemoteList(remote);
+            return names(remote);
+        } catch (GoogleDriveException e) {
+            logger.warn("Cannot read the Google Drive backup folder: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private void download(String wanted) {
+        DriveApi api = getDriveApi();
+        if (api == null) {
+            failDownload("Google Drive account is not available");
+            return;
+        }
+        updateState(CHANNEL_STATUS, new StringType(STATUS_DOWNLOADING));
+        updateState(CHANNEL_PROGRESS, new QuantityType<>(0, Units.PERCENT));
+        triggerChannel(CHANNEL_EVENT, EVENT_DOWNLOAD_STARTED);
+
+        try {
+            List<DriveFile> remote = RetentionPolicy.backups(api.listFiles(ensureFolder(api)), pattern);
+            publishRemoteList(remote);
+            DriveFile file = findRemote(remote, wanted);
+            String id = file != null ? file.id : null;
+            String name = file != null ? file.name : null;
+            if (file == null || id == null || name == null) {
+                failDownload("Backup not found in Google Drive: " + wanted);
+                return;
+            }
+            if (name.contains("..") || !name.equals(BackupFiles.fileName(Path.of(name)))) {
+                failDownload("Unsafe file name in Google Drive: " + name);
+                return;
+            }
+
+            Path folder = sourceFolder.resolve(DOWNLOAD_FOLDER);
+            Files.createDirectories(folder);
+            Path target = folder.resolve(name);
+            Path part = folder.resolve(name + ".part");
+            long size = file.getSize();
+            String md5 = file.md5Checksum;
+
+            if (Files.isRegularFile(target) && Files.size(target) == size && md5 != null
+                    && md5.equalsIgnoreCase(BackupFiles.md5(target))) {
+                logger.info("Backup {} is already in {}", name, folder);
+            } else {
+                long missing = size - (Files.isRegularFile(part) ? Math.min(Files.size(part), size) : 0);
+                long free = Files.getFileStore(folder).getUsableSpace();
+                if (free < missing + DOWNLOAD_SPACE_RESERVE) {
+                    failDownload("Not enough free space in " + folder + " for " + name + " (" + size + " bytes)");
+                    return;
+                }
+                logger.info("Downloading backup {} ({} bytes) from Google Drive to {}", name, size, folder);
+                api.download(id, size, part, this::progress);
+                if (md5 != null && !md5.equalsIgnoreCase(BackupFiles.md5(part))) {
+                    Files.deleteIfExists(part);
+                    failDownload("Checksum of the downloaded file does not match: " + name);
+                    return;
+                }
+                Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
+                logger.info("Backup {} downloaded to {}", name, target);
+            }
+
+            updateState(CHANNEL_LAST_DOWNLOAD, new StringType(name));
+            updateState(CHANNEL_PROGRESS, new QuantityType<>(100, Units.PERCENT));
+            updateState(CHANNEL_LAST_ERROR, UnDefType.NULL);
+            updateState(CHANNEL_STATUS, new StringType(STATUS_OK));
+            triggerChannel(CHANNEL_EVENT, EVENT_DOWNLOAD_SUCCESS);
+        } catch (GoogleDriveException e) {
+            failDownload(e.getMessage());
+        } catch (IOException e) {
+            failDownload("Cannot write the downloaded backup: " + e.getMessage());
+        } catch (InvalidPathException e) {
+            failDownload("File name not allowed on this system: " + e.getMessage());
+        }
+    }
+
+    static @Nullable DriveFile findRemote(List<DriveFile> remote, String wanted) {
+        if (LATEST.equalsIgnoreCase(wanted)) {
+            return remote.isEmpty() ? null : remote.get(remote.size() - 1);
+        }
+        // The list is sorted oldest first; if there are several files with that name, the newest one is meant.
+        for (int i = remote.size() - 1; i >= 0; i--) {
+            if (wanted.equals(remote.get(i).name)) {
+                return remote.get(i);
+            }
+        }
+        return null;
+    }
+
+    private void failDownload(@Nullable String message) {
+        String text = message != null ? message : "Unknown error";
+        logger.warn("Download failed: {}", text);
+        updateState(CHANNEL_LAST_ERROR, new StringType(text));
+        updateState(CHANNEL_STATUS, new StringType(STATUS_ERROR));
+        triggerChannel(CHANNEL_EVENT, EVENT_DOWNLOAD_FAILED);
+    }
+
+    /** Names of the backups, newest first. */
+    private static List<String> names(List<DriveFile> backups) {
+        List<String> names = new ArrayList<>();
+        for (int i = backups.size() - 1; i >= 0; i--) {
+            String name = backups.get(i).name;
+            if (name != null) {
+                names.add(name);
+            }
+        }
+        return names;
+    }
+
+    /** Offers the backups in Google Drive as options of the download channel. */
+    private void publishRemoteList(List<DriveFile> backups) {
+        stateDescriptionProvider.setStateOptions(new ChannelUID(getThing().getUID(), CHANNEL_DOWNLOAD),
+                names(backups).stream().map(name -> new StateOption(name, name)).toList());
+    }
+
     private void start() {
         synchronized (lock) {
             if (active) {
@@ -299,6 +481,7 @@ public class GoogleDriveBackupHandler extends BaseThingHandler {
                 String folder = ensureFolder(api);
                 List<DriveFile> remote = api.listFiles(folder);
                 updateState(CHANNEL_REMOTE_COUNT, new DecimalType(RetentionPolicy.backups(remote, pattern).size()));
+                publishRemoteList(RetentionPolicy.backups(remote, pattern));
                 if (config.uploadExistingOnStart) {
                     for (Path file : existing) {
                         if (!isInDrive(file, remote)) {
@@ -433,7 +616,7 @@ public class GoogleDriveBackupHandler extends BaseThingHandler {
 
     private void processQueue() {
         synchronized (lock) {
-            if (uploading || queue.isEmpty() || !active) {
+            if (uploading || downloading || queue.isEmpty() || !active) {
                 return;
             }
             uploading = true;
@@ -584,8 +767,10 @@ public class GoogleDriveBackupHandler extends BaseThingHandler {
                 removed++;
                 logger.info("Old backup {} {} in Google Drive", old.name, trash ? "moved to trash" : "deleted");
             }
-            updateState(CHANNEL_REMOTE_COUNT,
-                    new DecimalType(RetentionPolicy.backups(remote, pattern).size() - removed));
+            List<DriveFile> remaining = new ArrayList<>(RetentionPolicy.backups(remote, pattern));
+            remaining.removeAll(remove);
+            updateState(CHANNEL_REMOTE_COUNT, new DecimalType(remaining.size()));
+            publishRemoteList(remaining);
         } catch (GoogleDriveException e) {
             logger.warn("Cleanup of old backups in Google Drive failed: {}", e.getMessage());
         }

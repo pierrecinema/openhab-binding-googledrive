@@ -12,6 +12,8 @@
  */
 package org.openhab.binding.googledrive.internal.action;
 
+import java.util.List;
+
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.googledrive.internal.handler.GoogleDriveBackupHandler;
@@ -61,6 +63,19 @@ public class GoogleDriveBackupActions implements ThingActions {
         return handler != null && handler.uploadFile(fileName);
     }
 
+    @RuleAction(label = "@text/action.download-backup.label", description = "@text/action.download-backup.description")
+    public @ActionOutput(type = "java.lang.Boolean", label = "@text/action.output.started.label") boolean downloadBackup(
+            @ActionInput(name = "fileName", label = "@text/action.input.file-name.label") String fileName) {
+        GoogleDriveBackupHandler handler = this.handler;
+        return handler != null && handler.downloadBackup(fileName);
+    }
+
+    @RuleAction(label = "@text/action.list-drive-backups.label", description = "@text/action.list-drive-backups.description")
+    public @ActionOutput(type = "java.util.List<java.lang.String>", label = "@text/action.output.file-names.label") List<String> listDriveBackups() {
+        GoogleDriveBackupHandler handler = this.handler;
+        return handler != null ? handler.listDriveBackups() : List.of();
+    }
+
     @RuleAction(label = "@text/action.cleanup.label", description = "@text/action.cleanup.description")
     public void cleanup() {
         GoogleDriveBackupHandler handler = this.handler;
@@ -75,6 +90,14 @@ public class GoogleDriveBackupActions implements ThingActions {
 
     public static boolean uploadFile(ThingActions actions, String fileName) {
         return ((GoogleDriveBackupActions) actions).uploadFile(fileName);
+    }
+
+    public static boolean downloadBackup(ThingActions actions, String fileName) {
+        return ((GoogleDriveBackupActions) actions).downloadBackup(fileName);
+    }
+
+    public static List<String> listDriveBackups(ThingActions actions) {
+        return ((GoogleDriveBackupActions) actions).listDriveBackups();
     }
 
     public static void cleanup(ThingActions actions) {

@@ -40,10 +40,13 @@ import org.osgi.service.component.annotations.Reference;
 public class GoogleDriveHandlerFactory extends BaseThingHandlerFactory {
 
     private final OAuthFactory oAuthFactory;
+    private final GoogleDriveStateDescriptionProvider stateDescriptionProvider;
 
     @Activate
-    public GoogleDriveHandlerFactory(@Reference OAuthFactory oAuthFactory) {
+    public GoogleDriveHandlerFactory(@Reference OAuthFactory oAuthFactory,
+            @Reference GoogleDriveStateDescriptionProvider stateDescriptionProvider) {
         this.oAuthFactory = oAuthFactory;
+        this.stateDescriptionProvider = stateDescriptionProvider;
     }
 
     @Override
@@ -58,7 +61,7 @@ public class GoogleDriveHandlerFactory extends BaseThingHandlerFactory {
         if (THING_TYPE_ACCOUNT.equals(thingTypeUID)) {
             return new GoogleDriveAccountHandler((Bridge) thing, oAuthFactory);
         } else if (THING_TYPE_BACKUP.equals(thingTypeUID)) {
-            return new GoogleDriveBackupHandler(thing);
+            return new GoogleDriveBackupHandler(thing, stateDescriptionProvider);
         }
 
         return null;

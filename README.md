@@ -9,6 +9,7 @@ Everything is configured in the openHAB UI: no shell scripts, no rclone, no sudo
 - Login with a device code on google.com/device, no HTTPS or port forwarding needed
 - Automatic upload of new backups, resumable for large files
 - Keeps the last _N_ backups in Google Drive, older ones go to the trash
+- Select a backup in Google Drive and download it back to the server
 - Status, progress and events as channels, rule actions for manual uploads
 - Minimal permission: the binding can only see the files it created itself
 
@@ -227,6 +228,22 @@ If the folder is deleted, it is created again.
 A folder you create yourself in Google Drive is not visible to the binding; move the binding's folder to where you want it instead.
 Changing `targetFolder` makes the binding use (or create) the new folder.
 
+### Download and Restore a Backup
+
+Link an item to the `download` channel and select one of the listed backups, or use the action `downloadBackup`.
+The file is saved in the folder `download` inside the source folder (default `userdata/backup/download`) and its checksum is verified.
+Files in this folder are neither uploaded again nor removed by the binding, so delete them yourself when you no longer need them.
+
+The binding does not restore the backup. Use the restore script of openHAB:
+
+1. **Copy the downloaded file to a place outside of `userdata` first.** A full restore deletes the content of `userdata` and `conf`, including the folder `userdata/backup` with all local backups.
+1. Stop openHAB.
+1. Run the restore script with the copied file, on openHABian and package installations `sudo openhab-cli restore /path/to/backup.zip`.
+   With Docker, the script `/openhab/runtime/bin/restore` has to run in a separate container that uses the same `conf` and `userdata` volumes, while the openHAB container is stopped.
+1. Start openHAB.
+
+The options `--textconfig` and `--uiconfig` restore only the text files or only the UI configuration and keep all other files.
+
 ## Channels
 
 ### `account` Channels
@@ -242,14 +259,16 @@ Changing `targetFolder` makes the binding use (or create) the new folder.
 | Channel       | Type                  | Read/Write | Description                                          |
 |---------------|-----------------------|------------|------------------------------------------------------|
 | `upload`      | Switch                | W          | ON uploads the newest local backup now               |
-| `status`      | String                | R          | `IDLE`, `WAITING`, `UPLOADING`, `OK`, `ERROR`        |
-| `progress`    | Number:Dimensionless  | R          | Progress of the running upload                       |
+| `status`      | String                | R          | `IDLE`, `WAITING`, `UPLOADING`, `DOWNLOADING`, `OK`, `ERROR` |
+| `progress`    | Number:Dimensionless  | R          | Progress of the running upload or download           |
 | `lastUpload`  | DateTime              | R          | Time of the last successful upload                   |
 | `lastFile`    | String                | R          | Name of the last uploaded file                       |
 | `lastSize`    | Number:DataAmount     | R          | Size of the last uploaded file                       |
 | `remoteCount` | Number                | R          | Number of backups in the Google Drive folder         |
 | `lastError`   | String                | R          | Last error message, empty after a success (advanced) |
-| `event`       | Trigger               | -          | `UPLOAD_STARTED`, `UPLOAD_SUCCESS`, `UPLOAD_FAILED`  |
+| `event`       | Trigger               | -          | `UPLOAD_STARTED`, `UPLOAD_SUCCESS`, `UPLOAD_FAILED`, `DOWNLOAD_STARTED`, `DOWNLOAD_SUCCESS`, `DOWNLOAD_FAILED` |
+| `download`    | String                | W          | Select a backup in Google Drive to download it, `latest` selects the newest one |
+| `lastDownload` | String               | R          | Name of the last downloaded backup                   |
 
 ## Actions
 
@@ -258,6 +277,8 @@ Changing `targetFolder` makes the binding use (or create) the new folder.
 | `account` | `logout()`              | Removes the stored login and starts a new login                   |
 | `backup`  | `uploadLatest()`        | Uploads the newest local backup, returns `true` if one was found  |
 | `backup`  | `uploadFile(fileName)`  | Uploads a file from the source folder, returns `true` if queued   |
+| `backup`  | `listDriveBackups()`    | Returns the names of the backups in Google Drive, newest first    |
+| `backup`  | `downloadBackup(fileName)` | Downloads a backup, `"latest"` selects the newest one, returns `true` if started |
 | `backup`  | `cleanup()`             | Removes old backups according to `retentionCount`                 |
 
 ```java
@@ -284,6 +305,7 @@ Number:Dimensionless GDrive_Backup_Progress    "Progress [%d %%]"             { 
 DateTime             GDrive_Backup_LastUpload  "Last upload [%1$tF %1$tR]"    { channel="googledrive:backup:home:backups:lastUpload" }
 String               GDrive_Backup_LastFile    "Last file [%s]"               { channel="googledrive:backup:home:backups:lastFile" }
 Number               GDrive_Backup_Count       "Backups in Drive [%d]"        { channel="googledrive:backup:home:backups:remoteCount" }
+String               GDrive_Backup_Download    "Download backup [%s]"         { channel="googledrive:backup:home:backups:download" }
 Switch               GDrive_Backup_Upload      "Upload now"                   { channel="googledrive:backup:home:backups:upload" }
 ```
 
